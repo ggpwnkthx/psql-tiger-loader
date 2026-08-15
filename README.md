@@ -2,11 +2,11 @@
 
 This project bootstraps a **PostGIS TIGER geocoder database on Azure Database for PostgreSQL – Flexible Server v18** and loads the **U.S. Census TIGER/Line 2025** address dataset.
 
-It is intended as an installation and refresh utility, not as a long-running application service. Run the container against an Azure PostgreSQL 18 server, let it create and populate a database named `postgis`, then connect your applications or SQL clients to that database and call the PostGIS TIGER geocoding functions.
+It is intended as an installation and refresh utility, not as a long-running application service. Run the container against an Azure PostgreSQL 18 server, let it create and populate the database named by `PGDATABASE`, then connect your applications or SQL clients to that database and call the PostGIS TIGER geocoding functions.
 
 ## What this loader installs
 
-The setup creates the `postgis` database when it does not already exist and enables these extensions:
+The setup creates the database named by `PGDATABASE` when it does not already exist and enables these extensions:
 
 - `postgis`
 - `fuzzystrmatch`
@@ -46,7 +46,7 @@ Before running the loader, make sure you have:
 
 - an **Azure Database for PostgreSQL – Flexible Server running PostgreSQL 18**;
 - Docker on a host that can reach the Azure server;
-- a PostgreSQL role that can create the `postgis` database, create the required allowlisted extensions, and create/load objects in that database;
+- a PostgreSQL role that can create the target database named by `PGDATABASE`, create the required allowlisted extensions, and create/load objects in that database;
 - enough Azure database storage for a nationwide TIGER dataset;
 - persistent local/container storage for downloaded Census archives and run logs; and
 - outbound network access to the Azure PostgreSQL endpoint and Census data services.
@@ -112,6 +112,7 @@ docker run --rm \
   --name tiger-loader \
   -e PGHOST="YOUR_SERVER.postgres.database.azure.com" \
   -e PGUSER="YOUR_ADMIN_USER" \
+  -e PGDATABASE="postgis" \
   -e PGPASSFILE="/run/secrets/pgpass" \
   -v "$PWD/.pgpass:/run/secrets/pgpass:ro" \
   -v tiger-data:/data/tiger \
@@ -127,6 +128,7 @@ docker run --rm \
   --name tiger-loader \
   -e PGHOST="YOUR_SERVER.postgres.database.azure.com" \
   -e PGUSER="YOUR_ADMIN_USER" \
+  -e PGDATABASE="postgis" \
   -e PGPASSWORD="YOUR_PASSWORD" \
   -v tiger-data:/data/tiger \
   azure-tiger-geocoder:2025
@@ -145,17 +147,15 @@ The loader is configured entirely through environment variables.
 | `PGUSER` | Yes | none | Role used for bootstrap and loading. |
 | `PGPASSFILE` | One auth method required | none | Preferred libpq password file. |
 | `PGPASSWORD` | One auth method required | none | Password fallback when `PGPASSFILE` is not used. |
-| `ADMIN_DB` | No | `postgres` | Existing database used for server checks and `CREATE DATABASE`. |
+| `PGDATABASE` | No | `postgis` | Target database to create, configure, and load. |
+| `ADMIN_DB` | No | `postgres` | Existing database used only for server checks and `CREATE DATABASE`. |
 | `PGSSLMODE` | No | `verify-full` | libpq TLS mode. |
 | `PGSSLROOTCERT` | No | `system` | CA trust source used by libpq. |
 | `PGCONNECT_TIMEOUT` | No | `20` | PostgreSQL connection timeout in seconds. |
 | `TIGER_DATA_DIR` | No | `/data/tiger` | Persistent download, generated-script, scratch, and log root. |
 | `TIGER_LOG_DIR` | No | `$TIGER_DATA_DIR/logs` | Optional override for persistent run logs. |
 
-Two important settings are intentionally fixed by the bundle:
-
-- target database: `postgis`
-- TIGER vintage: `2025`
+The target database is controlled by `PGDATABASE` and defaults to `postgis`. The TIGER vintage is intentionally fixed at `2025`.
 
 `DOWNLOAD_WORKERS` and `STATE_WORKERS` are not supported tuning variables. Download and import concurrency are selected automatically.
 
@@ -177,7 +177,7 @@ If your environment requires a specific CA file, mount it into the container and
 `setup.sh` executes seven high-level phases:
 
 1. **Preflight** — verifies required tools, authentication, PostgreSQL major version 18, and the Azure extension allowlist.
-2. **Database bootstrap** — creates `postgis` if necessary, creates the extensions, verifies the TIGER geocoder extension version, and configures TIGER/Line 2025.
+2. **Database bootstrap** — creates the `PGDATABASE` target if necessary, creates the extensions, verifies the TIGER geocoder extension version, and configures TIGER/Line 2025.
 3. **Nation data** — generates and runs the PostGIS nation loader for national lookup tables and ZCTA5.
 4. **State archive prefetch** — generates state loader scripts, reuses cached Census files, downloads missing archives, and validates download results.
 5. **State imports** — loads incomplete states with bounded parallel `shp2pgsql`/COPY streams.
@@ -298,7 +298,7 @@ On rerun:
 - confirmed 404 markers are reused; and
 - post-load maintenance and validation run again.
 
-A **partial nation load is not repaired automatically**. If the nation phase was interrupted and only some required nation objects exist, the loader stops. On a new installation, the simplest recovery is normally to recreate the `postgis` database and rerun the loader.
+A **partial nation load is not repaired automatically**. If the nation phase was interrupted and only some required nation objects exist, the loader stops. On a new installation, the simplest recovery is normally to recreate the database named by `PGDATABASE` and rerun the loader.
 
 ## Verifying the installation manually
 
@@ -306,7 +306,7 @@ Connect to the target database:
 
 ```bash
 psql \
-  "host=YOUR_SERVER.postgres.database.azure.com port=5432 dbname=postgis user=YOUR_ADMIN_USER sslmode=verify-full sslrootcert=system"
+  "host=YOUR_SERVER.postgres.database.azure.com port=5432 dbname=YOUR_TARGET_DATABASE user=YOUR_ADMIN_USER sslmode=verify-full sslrootcert=system"
 ```
 
 Check the required extensions:

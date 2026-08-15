@@ -6,7 +6,7 @@
 \getenv target_database PGDATABASE
 
 \if :{?target_database}
-    SELECT pg_catalog.nullif(:'target_database', '') IS NOT NULL AS pgdatabase_valid
+    SELECT :'target_database'::text <> '' AS pgdatabase_valid
     \gset
 \else
     \set pgdatabase_valid false

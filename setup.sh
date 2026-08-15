@@ -478,7 +478,7 @@ load_nation() {
             log "Nation-wide TIGER data already exists; skipping nation load."
             ;;
         *)
-            die "partial nation load detected (${object_count}/4 required nation objects exist). Start with a clean postgis database or remove the partial TIGER nation tables before rerunning."
+            die "partial nation load detected (${object_count}/4 required nation objects exist). Start with a clean ${PGDATABASE} database or remove the partial TIGER nation tables before rerunning."
             ;;
     esac
 
