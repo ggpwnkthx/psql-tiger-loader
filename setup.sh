@@ -8,7 +8,6 @@ umask 077
 # persistent run log so subprocess noise never floods `docker logs`.
 exec 3>&1 4>&2
 
-readonly TARGET_DB="postgis"
 readonly ADMIN_DB="${ADMIN_DB:-postgres}"
 readonly TIGER_YEAR="2025"
 readonly EXPECTED_STATE_COUNT="56"
@@ -19,7 +18,7 @@ export PGUSER="${PGUSER:-}"
 export PGSSLMODE="${PGSSLMODE:-verify-full}"
 export PGSSLROOTCERT="${PGSSLROOTCERT:-system}"
 export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-20}"
-export PGDATABASE="${TARGET_DB}"
+export PGDATABASE="${PGDATABASE:-}"
 
 export TIGER_DATA_DIR="${TIGER_DATA_DIR:-/data/tiger}"
 readonly GENERATED_DIR="${TIGER_DATA_DIR%/}/generated"
@@ -209,7 +208,7 @@ generate_loader_script() {
     local output_file="$2"
     local raw_file="${output_file}.raw"
 
-    psql_db "${TARGET_DB}" -Atqc "${generator_sql}" > "${raw_file}"
+    psql_db "${PGDATABASE}" -Atqc "${generator_sql}" > "${raw_file}"
     [[ -s "${raw_file}" ]] || die "PostGIS generated an empty loader script: ${output_file}"
 
     {
@@ -408,7 +407,7 @@ WGET_WRAPPER
 }
 
 nation_object_count() {
-    psql_db "${TARGET_DB}" -Atqc "
+    psql_db "${PGDATABASE}" -Atqc "
         SELECT
               (to_regclass('tiger_data.county_all')        IS NOT NULL)::int
             + (to_regclass('tiger_data.county_all_lookup') IS NOT NULL)::int
@@ -431,7 +430,7 @@ state_object_count() {
     # important for parallel loading: if a worker is interrupted after addr is
     # created but before zip_state, the next run must repair the state rather
     # than incorrectly treating the six core tables as complete.
-    psql_db "${TARGET_DB}" -Atqc "
+    psql_db "${PGDATABASE}" -Atqc "
         WITH required(suffix) AS (
             VALUES
                 ('addr'),
@@ -487,7 +486,7 @@ load_nation() {
         || die "nation loader completed but required nation tables are missing."
 
     state_count="$(
-        psql_db "${TARGET_DB}" -Atqc \
+        psql_db "${PGDATABASE}" -Atqc \
             "SELECT count(*) FROM tiger_data.state_all;"
     )"
 
@@ -508,12 +507,12 @@ repair_partial_state() {
 
     log "[${state}] removing partial TIGER state tables before retry."
 
-    psql_db "${TARGET_DB}" -Atqc \
+    psql_db "${PGDATABASE}" -Atqc \
         "SELECT tiger.drop_state_tables_generate_script('${state}');" \
         > "${cleanup_sql}"
 
     if [[ -s "${cleanup_sql}" ]]; then
-        psql_db "${TARGET_DB}" -f "${cleanup_sql}"
+        psql_db "${PGDATABASE}" -f "${cleanup_sql}"
     fi
 }
 
@@ -733,7 +732,7 @@ prefetch_remaining_states() {
     local pending_states=0
 
     mapfile -t states < <(
-        psql_db "${TARGET_DB}" -Atqc "
+        psql_db "${PGDATABASE}" -Atqc "
             SELECT stusps
             FROM tiger_data.state_all
             WHERE stusps ~ '^[A-Z]{2}$'
@@ -1086,10 +1085,10 @@ state_import_concurrency() {
     (( cpu_count > 0 )) || cpu_count=1
 
     max_connections="$(
-        psql_db "${TARGET_DB}" -Atqc "SHOW max_connections;"
+        psql_db "${PGDATABASE}" -Atqc "SHOW max_connections;"
     )"
     active_connections="$(
-        psql_db "${TARGET_DB}" -Atqc "
+        psql_db "${PGDATABASE}" -Atqc "
             SELECT count(*)
             FROM pg_catalog.pg_stat_activity
             WHERE pid <> pg_backend_pid();
@@ -1173,7 +1172,7 @@ load_all_states() {
     local rc
 
     mapfile -t states < <(
-        psql_db "${TARGET_DB}" -Atqc "
+        psql_db "${PGDATABASE}" -Atqc "
             SELECT stusps
             FROM tiger_data.state_all
             WHERE stusps ~ '^[A-Z]{2}$'
@@ -1240,7 +1239,7 @@ load_all_states() {
 
     # Nation loading is complete and no state worker is running yet, so this
     # is the one safe point to clear any stock-loader staging leftovers.
-    psql_db "${TARGET_DB}" -c "
+    psql_db "${PGDATABASE}" -c "
         DROP SCHEMA IF EXISTS tiger_staging CASCADE;
         CREATE SCHEMA tiger_staging;
     "
@@ -1330,7 +1329,7 @@ main() {
     local final_zcta_count
 
     init_logging
-    progress "PostGIS TIGER ${TIGER_YEAR} loader starting for ${PGHOST}:${PGPORT}/${TARGET_DB}."
+    progress "PostGIS TIGER ${TIGER_YEAR} loader starting for ${PGHOST}:${PGPORT}/${PGDATABASE}."
 
     progress "[phase 1/7] Preflight: tools, credentials, PostgreSQL 18, and Azure extension allowlist."
     for cmd in psql shp2pgsql aria2c wget unzip awk grep cut sort nproc; do
@@ -1353,14 +1352,14 @@ main() {
     progress "[phase 1/7] Preflight complete."
 
     progress "[phase 2/7] Database bootstrap: database, extensions, and TIGER loader configuration."
-    log "Creating database ${TARGET_DB} if needed."
+    log "Creating database ${PGDATABASE} if needed."
     psql_db "${ADMIN_DB}" -f "${SQL_DIR}/00_create_database.sql"
 
     log "Installing PostGIS/TIGER extensions."
-    psql_db "${TARGET_DB}" -f "${SQL_DIR}/10_extensions.sql"
+    psql_db "${PGDATABASE}" -f "${SQL_DIR}/10_extensions.sql"
 
     tiger_ext_version="$(
-        psql_db "${TARGET_DB}" -Atqc \
+        psql_db "${PGDATABASE}" -Atqc \
             "SELECT extversion FROM pg_catalog.pg_extension WHERE extname = 'postgis_tiger_geocoder';"
     )"
     if [[ "$(printf '%s\n' '3.6.1' "${tiger_ext_version}" | sort -V | head -n1)" != "3.6.1" ]]; then
@@ -1368,7 +1367,7 @@ main() {
     fi
 
     log "Configuring TIGER ${TIGER_YEAR} loader."
-    psql_db "${TARGET_DB}" \
+    psql_db "${PGDATABASE}" \
         --set=staging_fold="${TIGER_DATA_DIR%/}" \
         -f "${SQL_DIR}/20_loader_config.sql"
     progress "[phase 2/7] Database bootstrap complete (postgis_tiger_geocoder ${tiger_ext_version})."
@@ -1384,24 +1383,24 @@ main() {
 
     progress "[phase 6/7] Post-load maintenance: missing indexes and parent-table statistics."
     log "Installing any missing geocoder indexes and refreshing statistics."
-    psql_db "${TARGET_DB}" -f "${SQL_DIR}/30_post_load.sql"
+    psql_db "${PGDATABASE}" -f "${SQL_DIR}/30_post_load.sql"
     progress "[phase 6/7] Post-load maintenance complete."
 
     progress "[phase 7/7] Validation: structure, normalization, PAGC, and forward geocoding smoke tests."
     log "Running structural and geocoding smoke tests."
-    psql_db "${TARGET_DB}" -f "${SQL_DIR}/40_smoke_test.sql"
+    psql_db "${PGDATABASE}" -f "${SQL_DIR}/40_smoke_test.sql"
 
     final_state_count="$(
-        psql_db "${TARGET_DB}" -Atqc \
+        psql_db "${PGDATABASE}" -Atqc \
             "SELECT count(*) FROM tiger_data.state_all;"
     )"
     final_zcta_count="$(
-        psql_db "${TARGET_DB}" -Atqc \
+        psql_db "${PGDATABASE}" -Atqc \
             "SELECT count(*) FROM tiger_data.zcta5_all;"
     )"
 
     log "PostGIS TIGER geocoder setup completed successfully."
-    psql_db "${TARGET_DB}" -P pager=off -c "
+    psql_db "${PGDATABASE}" -P pager=off -c "
         SELECT extname, extversion
         FROM pg_catalog.pg_extension
         WHERE extname IN (
