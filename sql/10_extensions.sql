@@ -1,5 +1,31 @@
 \set ON_ERROR_STOP on
 
+-- psql uses PGDATABASE as the target connection database. Import it as a psql
+-- variable as well so database-scoped DDL never depends on a hard-coded name.
+\getenv target_database PGDATABASE
+
+\if :{?target_database}
+    SELECT pg_catalog.nullif(:'target_database', '') IS NOT NULL AS pgdatabase_valid
+    \gset
+\else
+    \set pgdatabase_valid false
+\endif
+
+\if :pgdatabase_valid
+\else
+    \echo 'ERROR: PGDATABASE must name the target database.'
+    \quit 3
+\endif
+
+SELECT current_database() = :'target_database' AS pgdatabase_matches_connection
+\gset
+
+\if :pgdatabase_matches_connection
+\else
+    \echo 'ERROR: current database does not match PGDATABASE.'
+    \quit 3
+\endif
+
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS postgis;
@@ -17,8 +43,11 @@ COMMIT;
 
 -- Make the tiger functions available to ordinary sessions while retaining
 -- "$user" and public ahead of tiger in the search path.
-ALTER DATABASE postgis
-    SET search_path TO "$user", public, tiger;
+SELECT pg_catalog.format(
+           'ALTER DATABASE %I SET search_path TO "$user", public, tiger',
+           :'target_database'
+       )
+\gexec
 
 SELECT
     e.extname,
